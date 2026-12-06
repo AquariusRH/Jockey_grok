@@ -244,7 +244,7 @@ RACE_MEETINGS_QUERY = (
     "{id leg{number races}status sellStatus oddsType investment mergedPoolId lastUpdateTime}"
     "...racingBlockFragment pmPools(oddsTypes:[]){id}"
     "jkcInstNo:foPools(oddsTypes:[JKC]filters:[\"top\"]){instNo}"
-    "tncInstNo:foPools(oddsTypes:[TNC]filters:[\"top\"]){instNo}}"
+    "tncInstNo:foPools(oddsTypes:[TNC]filters:[\"top\"]){instNo}}}"
 )
 
 TCE_QUERY = (

@@ -1,17 +1,17 @@
 """
 Streamlit 入口。
-只負責：初始化 → 側邊欄 → 載入靜態資料 → 監控迴圈或賽前模式。
+- 靜態區（sidebar / 排位表）不重跑
+- 監控區用 st.fragment(run_every=...) 只局部自動取數、運算、重繪
 """
 
 import sys
 from pathlib import Path
+from datetime import timedelta
 
-# 確保套件根目錄在 path 中（Streamlit Cloud / 本機皆可用）
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import time
 import streamlit as st
 
 from config import DEFAULT_METHOD_LIST, TIME_DELAY
@@ -26,6 +26,75 @@ from ui.layout import render_main_content
 from processing.smart_score import calculate_smart_score_static
 
 
+def _load_static_data(date_str: str, venue: str, race_no: int, date_val) -> None:
+    """載入排位表、開跑時間、騎師/練馬師排名。"""
+    if venue in ("ST", "HV"):
+        race_card_data = fetch_race_card(date_str, venue)
+    else:
+        race_card_data = fetch_race_card_oversea(date_val, venue, race_no)
+
+    post_time_dict = fetch_post_times(date_str, venue)
+
+    if race_card_data:
+        st.session_state.race_dataframes = {
+            k: v["df"] for k, v in race_card_data.items()
+        }
+        # 優先用 post_times API；沒有才用 race_card 內的 post_time
+        merged = {}
+        for k, v in race_card_data.items():
+            merged[k] = post_time_dict.get(k) or v.get("post_time")
+        # 補上只有 post_times 有、race_card 沒有的場次
+        for k, v in post_time_dict.items():
+            if k not in merged:
+                merged[k] = v
+        st.session_state.post_time_dict = merged
+    else:
+        st.session_state.race_dataframes = {}
+        st.session_state.post_time_dict = post_time_dict
+
+    j_df, _ = fetch_hkjc_jockey_ranking()
+    t_df, _ = fetch_hkjc_trainer_ranking()
+    if j_df is not None:
+        st.session_state.jockey_ranking_df = j_df
+    if t_df is not None:
+        st.session_state.trainer_ranking_df = t_df
+
+
+@st.fragment(run_every=timedelta(seconds=TIME_DELAY))
+def monitoring_fragment(
+    date_str: str,
+    venue: str,
+    race_no: int,
+    methods: list,
+    settings: dict,
+    print_list: list,
+    top_list: list,
+) -> None:
+    """
+    只重跑這個 fragment：取數 → 運算 → 顯示。
+    sidebar / 排位表不會整頁刷新。
+    """
+    success = run_one_monitor_cycle(
+        date=date_str,
+        venue=venue,
+        race_no=race_no,
+        methods=methods,
+        state=st.session_state,
+        show_tce=settings.get("show_tce", False),
+        save_db=settings.get("save_db", False),
+    )
+    if not success:
+        st.warning("暫無法取得最新賠率，將於下一輪重試...")
+    render_main_content(
+        settings=settings,
+        state=st.session_state,
+        race_no=race_no,
+        methods=methods,
+        print_list=print_list,
+        top_list=top_list,
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title="Jockey Race", layout="wide")
     st.title("🏇 Jockey Race 賽馬預測")
@@ -37,42 +106,20 @@ def main() -> None:
     venue = settings["venue"]
     race_no = settings["race_no"]
     methods = list(DEFAULT_METHOD_LIST)
-
     ensure_method_frames(methods)
 
-    # ---- 靜態資料載入（只做一次）----
+    # ---- 日期/場地變更時重新載入靜態資料 ----
+    static_key = f"{date_str}_{venue}"
+    if st.session_state.get("_static_key") != static_key:
+        st.session_state.api_called = False
+        st.session_state._static_key = static_key
+
     if not st.session_state.api_called:
         with st.spinner("載入賽事資料中..."):
-            if venue in ("ST", "HV"):
-                race_card_data = fetch_race_card(date_str, venue)
-            else:
-                race_card_data = fetch_race_card_oversea(
-                    settings["date"], venue, race_no
-                )
-            post_time_dict = fetch_post_times(date_str, venue)
-
-            if race_card_data:
-                st.session_state.race_dataframes = {
-                    k: v["df"] for k, v in race_card_data.items()
-                }
-                st.session_state.post_time_dict = {
-                    k: post_time_dict.get(k) or v.get("post_time")
-                    for k, v in race_card_data.items()
-                }
-            else:
-                st.session_state.post_time_dict = post_time_dict
-
-            # 預載騎師 / 練馬師排名
-            j_df, _ = fetch_hkjc_jockey_ranking()
-            t_df, _ = fetch_hkjc_trainer_ranking()
-            if j_df is not None:
-                st.session_state.jockey_ranking_df = j_df
-            if t_df is not None:
-                st.session_state.trainer_ranking_df = t_df
-
+            _load_static_data(date_str, venue, race_no, settings["date"])
             st.session_state.api_called = True
 
-    # ---- 顯示賽事資訊 ----
+    # ---- 賽事資訊（靜態，不隨 fragment 重跑）----
     race_df = st.session_state.race_dataframes.get(race_no)
     post_time = st.session_state.post_time_dict.get(race_no)
 
@@ -81,6 +128,9 @@ def main() -> None:
         horse_count = render_race_card_expander(race_df, race_no)
     else:
         st.warning("找不到此場次資料，請確認日期與場地。")
+        # 即使沒有排位表，仍嘗試顯示開跑時間
+        if post_time:
+            render_race_header(venue, race_no, post_time)
         horse_count = 12
 
     if horse_count < 7:
@@ -90,36 +140,20 @@ def main() -> None:
         print_list = ["WIN&QIN", "PLA&QPL"]
         top_list = ["QIN", "QPL"]
 
-    placeholder = st.empty()
-
     if settings["monitoring_on"]:
-        # 即時監控：抓一次 → 顯示 → 等待 → rerun（可被 toggle 中斷）
-        success = run_one_monitor_cycle(
-            date=date_str,
+        st.caption(
+            f"🟢 即時監控中（每 {TIME_DELAY} 秒自動取數，僅更新下方區塊，不會整頁刷新）"
+        )
+        monitoring_fragment(
+            date_str=date_str,
             venue=venue,
             race_no=race_no,
             methods=methods,
-            state=st.session_state,
-            show_tce=settings.get("show_tce", False),
-            save_db=settings.get("save_db", False),
+            settings=settings,
+            print_list=print_list,
+            top_list=top_list,
         )
-
-        with placeholder.container():
-            if not success:
-                st.warning("暫無法取得最新賠率，稍後重試...")
-            render_main_content(
-                settings=settings,
-                state=st.session_state,
-                race_no=race_no,
-                methods=methods,
-                print_list=print_list,
-                top_list=top_list,
-            )
-
-        time.sleep(TIME_DELAY)
-        st.rerun()
     else:
-        # 賽前靜態模式
         st.markdown("### 🔍 賽前靜態預測分析")
         st.info(
             "由於缺乏實時賠率和資金流數據，本分析完全基於馬匹、騎師和場地等靜態資訊。"
