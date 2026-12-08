@@ -1,6 +1,6 @@
 """Streamlit session_state 集中管理。"""
 
-from typing import Any, Dict, List
+from typing import Any, Dict
 import pandas as pd
 import streamlit as st
 
@@ -25,11 +25,13 @@ DEFAULTS: Dict[str, Any] = {
     "horse_count_history": {},
     "jockey_ranking_df": pd.DataFrame(),
     "trainer_ranking_df": pd.DataFrame(),
+    "_static_key": None,
+    "_monitor_key": None,
 }
 
 
 def init_session_state() -> None:
-    """初始化所有預設 session_state 鍵值。"""
+    """初始化所有預設 session_state 鍵值（已存在的不覆蓋）。"""
     for key, value in DEFAULTS.items():
         if key not in st.session_state:
             if isinstance(value, dict):
@@ -41,7 +43,7 @@ def init_session_state() -> None:
 
 
 def ensure_method_frames(methods=None) -> None:
-    """確保每個 method 在各 dict 都有對應 DataFrame。"""
+    """確保每個 method 在各 dict 都有對應 DataFrame（不清空既有資料）。"""
     if methods is None:
         methods = DEFAULT_METHOD_LIST
     for method in methods:
@@ -51,7 +53,12 @@ def ensure_method_frames(methods=None) -> None:
             "overall_investment_dict",
             "diff_dict",
         ):
-            st.session_state[store].setdefault(method, pd.DataFrame())
+            if store not in st.session_state or st.session_state[store] is None:
+                st.session_state[store] = {}
+            if method not in st.session_state[store]:
+                st.session_state[store][method] = pd.DataFrame()
+            elif st.session_state[store][method] is None:
+                st.session_state[store][method] = pd.DataFrame()
     st.session_state.overall_investment_dict.setdefault("overall", pd.DataFrame())
     st.session_state.diff_dict.setdefault("overall", pd.DataFrame())
 
@@ -63,6 +70,33 @@ def trim_history(df: pd.DataFrame, max_rows: int = MAX_HISTORY_ROWS) -> pd.DataF
     if len(df) > max_rows:
         return df.iloc[-max_rows:].copy()
     return df
+
+
+def clear_time_series_data(methods=None) -> None:
+    """
+    只清空「時序監控資料」（換場次時呼叫）。
+    不碰 race_dataframes / post_time / 排名等靜態資料。
+    """
+    if methods is None:
+        methods = DEFAULT_METHOD_LIST
+    for store in (
+        "odds_dict",
+        "investment_dict",
+        "overall_investment_dict",
+        "diff_dict",
+    ):
+        st.session_state[store] = {}
+        for method in methods:
+            st.session_state[store][method] = pd.DataFrame()
+        if store in ("overall_investment_dict", "diff_dict"):
+            st.session_state[store]["overall"] = pd.DataFrame()
+
+    st.session_state.tce_investment_df = pd.DataFrame()
+    st.session_state.high_moneyflow_alerts = pd.DataFrame(
+        columns=["分鐘", "時間", "馬號", "當刻賠率", "moneyflow"]
+    )
+    st.session_state.horse_count_history = {}
+    st.session_state.last_update = None
 
 
 def reset_race_data(keep_keys=None) -> None:
