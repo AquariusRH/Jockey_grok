@@ -18,6 +18,7 @@ from processing.henery_qin import compute_henery_qin
 from processing.henery_tri import compute_henery_tri
 from processing.tce_analysis import analyze_tce_investment
 from charts.bubble import render_bubble
+from charts.move_bar import render_move_bar
 from charts.money_table import render_money_table
 from charts.top_tables import render_top_tables, compute_top_table
 from charts.henery_display import render_henery_qin, render_henery_tri
@@ -58,6 +59,18 @@ def render_main_content(
             print_list,
             state.get("overall_investment_dict", {}),
             state.get("diff_dict", {}),
+            post_time,
+        )
+
+    # 移動長條圖（預設常開）
+    if settings.get("show_move_bar"):
+        render_move_bar(
+            race_no,
+            print_list,
+            state.get("overall_investment_dict", {}),
+            state.get("diff_dict", {}),
+            state.get("odds_dict", {}),
+            race_df,
             post_time,
         )
 
